@@ -2825,3 +2825,129 @@ body {
         flex-direction: column;
     }
 }
+/* 3D Ball Animation (CSS Only) */
+.agent-orb-container {
+    width: 40px;
+    height: 40px;
+    perspective: 100px;
+    margin-right: 12px;
+}
+
+.agent-orb {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, rgba(255,255,255,0.8), rgba(79, 172, 254, 0.8), rgba(0, 242, 254, 0.8));
+    box-shadow: 0 0 20px rgba(0, 242, 254, 0.6), inset 0 0 20px rgba(0, 242, 254, 0.6);
+    animation: orb-pulse 2s infinite ease-in-out, orb-spin 4s infinite linear;
+    transform-style: preserve-3d;
+}
+
+@keyframes orb-pulse {
+    0%, 100% { transform: scale(0.9); box-shadow: 0 0 15px rgba(0, 242, 254, 0.5); }
+    50% { transform: scale(1.1); box-shadow: 0 0 30px rgba(0, 242, 254, 0.8); }
+}
+
+@keyframes orb-spin {
+    0% { transform: rotateY(0deg); }
+    100% { transform: rotateY(360deg); }
+}
+
+/* Agent Status Log */
+.agent-status-log {
+    font-family: 'Courier New', monospace;
+    font-size: 0.85rem;
+    color: rgba(255, 255, 255, 0.7);
+    margin: 8px 0;
+    padding: 10px;
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 8px;
+    border-left: 3px solid #00f2fe;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.agent-step {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    opacity: 0;
+    animation: slideIn 0.3s forwards;
+}
+
+.agent-step.thinking { color: #a8a29e; }
+.agent-step.searching { color: #f59e0b; }
+.agent-step.reading { color: #10b981; }
+.agent-step.answering { color: #3b82f6; }
+
+@keyframes slideIn {
+    from { opacity: 0; transform: translateX(-10px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+
+.agent-step-icon {
+    width: 16px;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Botão de Análise Rápida (Lightning Action) */
+.caption-block {
+    position: relative; /* Necessário para posicionar o botão */
+    padding-right: 35px; /* Espaço para o botão não cobrir texto */
+}
+
+.quick-analyze-btn {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(16, 185, 129, 0.15);
+    border: 1px solid #10b981;
+    color: #10b981;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: all 0.2s ease;
+    z-index: 10;
+}
+
+.quick-analyze-btn:hover {
+    background: #10b981;
+    color: #000;
+    transform: translateY(-50%) scale(1.1);
+    box-shadow: 0 0 10px rgba(16, 185, 129, 0.4);
+}
+
+.caption-block:hover .quick-analyze-btn {
+    opacity: 1;
+}
+
+/* Tooltip simples */
+.quick-analyze-btn::after {
+    content: "Análise Rápida";
+    position: absolute;
+    bottom: 120%;
+    right: 0;
+    background: rgba(0,0,0,0.8);
+    color: white;
+    font-size: 10px;
+    padding: 4px 8px;
+    border-radius: 4px;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+}
+
+.quick-analyze-btn:hover::after {
+    opacity: 1;
+}
