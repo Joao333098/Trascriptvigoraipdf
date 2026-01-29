@@ -179,21 +179,46 @@ async function handleChat(req, res) {
                 return;
             }
 
+            // Set headers for streaming (NDJSON)
+            res.writeHead(200, { 
+                'Content-Type': 'application/x-ndjson',
+                'Cache-Control': 'no-cache',
+                'Connection': 'keep-alive'
+            });
+
+            const sendChunk = (data) => {
+                res.write(JSON.stringify(data) + '\n');
+            };
+
+            // 1. Thinking Stage
+            sendChunk({ type: 'status', stage: 'thinking', message: 'Analisando contexto...' });
+
             const messages = [];
 
-            // System prompt com contexto da transcrição
+            // System prompt
             let finalSystemPrompt = systemPrompt || 'Você é uma assistente de transcrição inteligente. Responda de forma clara e direta.';
             if (transcript && transcript.trim()) {
                 finalSystemPrompt += `\n\nTranscrição atual disponível:\n"${transcript.trim()}"`;
             }
 
-            // Se busca web está ativada, fazer pesquisa primeiro
+            // 2. Web Search Stage (if enabled)
             let webContext = '';
             if (enableWebSearch && thinkingMode) {
+                // Generate search query using a small LLM call or heuristic
+                // For simplicity, we use the user message as query, but we could ask LLM to refine it
+                const searchQuery = message.length > 50 ? message.substring(0, 50) + "..." : message;
+                
+                sendChunk({ type: 'status', stage: 'searching', message: `Pesquisando na web: "${searchQuery}"` });
                 console.log('Performing web search for:', message);
+                
+                // Simulate "Thinking" delay for effect
+                await new Promise(r => setTimeout(r, 800));
+
                 const searchResults = await performWebSearch(message);
 
                 if (searchResults.length > 0) {
+                    sendChunk({ type: 'status', stage: 'reading', message: `Lendo ${searchResults.length} fontes encontradas...` });
+                    
                     webContext = '\n\n[Informações da Web]\n';
                     searchResults.slice(0, 5).forEach((result, index) => {
                         webContext += `${index + 1}. ${result.title || ''}\n`;
@@ -207,7 +232,10 @@ async function handleChat(req, res) {
                     });
 
                     finalSystemPrompt += webContext;
-                    console.log('Web context added:', webContext.substring(0, 200));
+                    // Simulate reading delay
+                    await new Promise(r => setTimeout(r, 1000));
+                } else {
+                     sendChunk({ type: 'status', stage: 'thinking', message: 'Nenhum resultado relevante encontrado. Pensando...' });
                 }
             }
 
@@ -216,7 +244,7 @@ async function handleChat(req, res) {
                 content: finalSystemPrompt
             });
 
-            // Adicionar histórico recente (últimas 10 mensagens)
+            // History
             if (history && Array.isArray(history)) {
                 const recentHistory = history.slice(-10);
                 recentHistory.forEach(msg => {
@@ -227,32 +255,30 @@ async function handleChat(req, res) {
                 });
             }
 
-            // Mensagem atual do usuário
             messages.push({
                 role: "user",
                 content: message
             });
 
-            // Validar se o cliente está inicializado
             if (!zhipuClient) {
-                throw new Error('Cliente Zhipu AI não está inicializado. Verifique sua API key em config.json');
+                throw new Error('Cliente Zhipu AI não está inicializado.');
             }
 
-            // Usar GLM-4.1V-Thinking-Flash (GRATUITO) para thinking mode, GLM-4-Flash para respostas rápidas
+            // 3. Final Answer Stage
+            sendChunk({ type: 'status', stage: 'answering', message: 'Gerando resposta...' });
+
             const model = thinkingMode ? 'glm-4.1v-thinking-flash' : config.model;
 
             let response;
-
             if (thinkingMode) {
-                // Para o modelo de thinking, não usar tools e ajustar parâmetros
-                response = await zhipuClient.createCompletions({
+                 response = await zhipuClient.createCompletions({
                     model: model,
                     messages: messages,
                     temperature: 0.7,
                     max_tokens: 8000
                 });
             } else {
-                // Para modo normal, usar ferramentas de pesquisa web
+                // Normal mode (fast)
                 const tools = [
                     {
                         type: "web_search",
@@ -262,7 +288,6 @@ async function handleChat(req, res) {
                         }
                     }
                 ];
-
                 response = await zhipuClient.createCompletions({
                     model: model,
                     messages: messages,
@@ -272,50 +297,34 @@ async function handleChat(req, res) {
                 });
             }
 
-            console.log('API Response:', JSON.stringify(response, null, 2));
-
-            // Validar a estrutura da resposta
-            if (!response || !response.choices || !Array.isArray(response.choices) || response.choices.length === 0) {
-                console.error('Resposta inválida da API:', response);
-                throw new Error('Resposta da API está vazia ou em formato incorreto');
+             if (!response || !response.choices || response.choices.length === 0) {
+                throw new Error('Resposta da API inválida');
             }
 
             const choice = response.choices[0];
-
-            // Para o modelo thinking, o conteúdo pode estar em diferentes locais
             let aiResponse = '';
             if (choice.message && choice.message.content) {
                 aiResponse = choice.message.content.trim();
             } else if (choice.content) {
                 aiResponse = choice.content.trim();
-            } else {
-                console.error('Conteúdo da mensagem não encontrado:', choice);
-                throw new Error('Conteúdo da mensagem não disponível');
             }
 
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                response: aiResponse,
-                hasWebSearch: webContext.length > 0
-            }));
+            // Send Final Response
+            sendChunk({ 
+                type: 'final', 
+                response: aiResponse, 
+                hasWebSearch: webContext.length > 0 
+            });
+
+            res.end();
+
         } catch (error) {
             console.error('Chat error:', error);
-
-            let errorMessage = 'Erro ao conectar com a IA';
-
-            // Verificar se é erro de saldo
-            if (error.error && error.error.code === '1113') {
-                errorMessage = 'Saldo da API Zhipu AI esgotado. Por favor, recarregue seu saldo em https://open.bigmodel.cn/';
-            } else if (error.message) {
-                errorMessage = error.message;
-            }
-
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ 
-                error: 'Chat failed', 
-                message: errorMessage,
-                details: error.error || error 
-            }));
+            res.write(JSON.stringify({ 
+                type: 'error', 
+                message: error.message || 'Erro ao processar' 
+            }) + '\n');
+            res.end();
         }
     });
 }
