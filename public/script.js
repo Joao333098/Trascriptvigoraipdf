@@ -173,7 +173,11 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     
     function rotateLanguage() {
+        // Fix: Only rotate if we actually have multiple languages selected
         if (selectedLanguages.length <= 1) return;
+        
+        // Fix: Add safeguard to prevent rapid switching loops
+        if (!isRecording) return;
         
         // Parar o reconhecimento atual
         const currentLang = selectedLanguages[currentLangIndex];
@@ -537,6 +541,86 @@ document.addEventListener('DOMContentLoaded', function() {
         return thinkingModeEl ? thinkingModeEl.checked : false;
     }
 
+    async function triggerQuickAnalysis(text) {
+        if (!text) return;
+        
+        // Abrir chat se estiver fechado
+        if (chatModal) chatModal.classList.add('active');
+
+        const shortText = text.length > 30 ? text.substring(0, 30) + '...' : text;
+        
+        // Adicionar mensagem visual de comando (mas não enviar como prompt normal)
+        addMessageToChat('user', `⚡ Análise Rápida: "${shortText}"`);
+        chatHistory.push({ role: 'user', content: `Analise este trecho: "${text}"` });
+
+        // Mostrar status do agente
+        const statusDiv = showAgentStatus();
+        updateAgentStatus('thinking', 'Analisando contexto rapidamente...');
+
+        try {
+            // Prompt específico para concisão extrema
+            const systemPrompt = `Você é um analisador de contexto ultra-rápido.
+            Analise o texto fornecido pelo usuário (que é um trecho de transcrição).
+            
+            REGRAS OBRIGATÓRIAS:
+            1. Se for uma pergunta, RESPONDA diretamente.
+            2. Se for uma afirmação, RESUMA o ponto principal ou explique termos técnicos.
+            3. SUA RESPOSTA DEVE TER MÁXIMO 2 FRASES.
+            4. SEJA DIRETO. Não use "Olá", "Entendi", "Com base no texto". Comece direto com a resposta.
+            5. Se o texto for sem sentido, responda apenas "Contexto insuficiente".`;
+
+            const response = await fetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    message: text,
+                    history: chatHistory.slice(-5), // Pouco histórico para ser rápido
+                    transcript: fullTranscript,     // Contexto completo ajuda na precisão
+                    systemPrompt: systemPrompt,
+                    thinkingMode: false // Modo rápido (sem thinking visual longo)
+                })
+            });
+
+            // Processar stream
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let finalResponse = '';
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop();
+
+                for (const line of lines) {
+                    if (!line.trim()) continue;
+                    try {
+                        const data = JSON.parse(line);
+                        if (data.type === 'final') {
+                            finalResponse = data.response;
+                        }
+                    } catch (e) {}
+                }
+            }
+
+            removeAgentStatus();
+            
+            if (finalResponse) {
+                addMessageToChat('ai', `⚡ ${finalResponse}`);
+                chatHistory.push({ role: 'assistant', content: finalResponse });
+            } else {
+                addMessageToChat('ai', '⚡ Não foi possível analisar.');
+            }
+
+        } catch (error) {
+            console.error('Erro na análise rápida:', error);
+            removeAgentStatus();
+        }
+    }
+
     async function finalizeSimpleCaption(text) {
         clearPlaceholder();
 
@@ -544,7 +628,21 @@ document.addEventListener('DOMContentLoaded', function() {
         captionBlock.className = 'caption-block simple';
         captionBlock.innerHTML = `
             <div class="caption-original">${escapeHtml(text)}</div>
+            <button class="quick-analyze-btn" title="Análise Rápida">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                </svg>
+            </button>
         `;
+
+        // Event listener para o botão
+        const analyzeBtn = captionBlock.querySelector('.quick-analyze-btn');
+        if (analyzeBtn) {
+            analyzeBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                triggerQuickAnalysis(text);
+            });
+        }
 
         if (currentCaptionBlock) {
             currentCaptionBlock.remove();
@@ -571,7 +669,21 @@ document.addEventListener('DOMContentLoaded', function() {
                     <span class="dot"></span>
                 </div>
             </div>
+            <button class="quick-analyze-btn" title="Análise Rápida">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                </svg>
+            </button>
         `;
+
+        // Event listener para o botão
+        const analyzeBtn = captionBlock.querySelector('.quick-analyze-btn');
+        if (analyzeBtn) {
+            analyzeBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                triggerQuickAnalysis(originalText);
+            });
+        }
 
         if (currentCaptionBlock) {
             currentCaptionBlock.remove();
@@ -878,6 +990,8 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     
     function startAllRecognitions() {
+        if (isRecording) return; // Prevent double start
+        
         isRecording = true;
         micBtn.classList.add('recording');
         micBtn.querySelector('.mic-text').textContent = 'Parar';
@@ -887,17 +1001,22 @@ document.addEventListener('DOMContentLoaded', function() {
             startScanAnimation();
         }
         
-        // Iniciar apenas o primeiro idioma
-        currentLangIndex = 0;
-        const firstLang = selectedLanguages[0];
-        if (recognitionInstances[firstLang]) {
-            try {
-                recognitionInstances[firstLang].start();
-                recognition = recognitionInstances[firstLang];
-            } catch (e) {
-                console.log('Reconhecimento já ativo');
+        // Debounce start to prevent race conditions
+        setTimeout(() => {
+            if (!isRecording) return; // Check if stopped during delay
+
+            // Iniciar apenas o primeiro idioma
+            currentLangIndex = 0;
+            const firstLang = selectedLanguages[0];
+            if (recognitionInstances[firstLang]) {
+                try {
+                    recognitionInstances[firstLang].start();
+                    recognition = recognitionInstances[firstLang];
+                } catch (e) {
+                    console.log('Reconhecimento já ativo');
+                }
             }
-        }
+        }, 300);
     }
 
     if (chatToggleBtn && chatModal) {
@@ -959,6 +1078,76 @@ document.addEventListener('DOMContentLoaded', function() {
         sendBtn.addEventListener('click', sendMessage);
     }
 
+    let agentStatusContainer = null;
+
+    function showAgentStatus() {
+        if (!chatMessages) return;
+
+        const agentDiv = document.createElement('div');
+        agentDiv.className = 'message ai-message agent-status-message';
+        agentDiv.innerHTML = `
+            <div class="message-avatar">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 8V4H8"/>
+                    <rect width="16" height="12" x="4" y="8" rx="2"/>
+                    <path d="M2 14h2"/>
+                    <path d="M20 14h2"/>
+                    <path d="M15 13v2"/>
+                    <path d="M9 13v2"/>
+                </svg>
+            </div>
+            <div class="message-content" style="width: 100%;">
+                <div style="display: flex; align-items: flex-start;">
+                    <div class="agent-orb-container">
+                        <div class="agent-orb"></div>
+                    </div>
+                    <div style="flex: 1;">
+                        <div class="agent-status-log" id="agentStatusLog">
+                            <!-- Steps will appear here -->
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        chatMessages.appendChild(agentDiv);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+        agentStatusContainer = agentDiv;
+        return agentDiv;
+    }
+
+    function updateAgentStatus(stage, message) {
+        if (!agentStatusContainer) {
+            showAgentStatus();
+        }
+        
+        const logContainer = agentStatusContainer.querySelector('#agentStatusLog');
+        if (!logContainer) return;
+
+        const stepDiv = document.createElement('div');
+        stepDiv.className = `agent-step ${stage}`;
+        
+        let icon = '';
+        if (stage === 'thinking') icon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12" y2="17"/></svg>';
+        else if (stage === 'searching') icon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+        else if (stage === 'reading') icon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>';
+        else if (stage === 'answering') icon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>';
+
+        stepDiv.innerHTML = `
+            <span class="agent-step-icon">${icon}</span>
+            <span>${escapeHtml(message)}</span>
+        `;
+        
+        logContainer.appendChild(stepDiv);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+
+    function removeAgentStatus() {
+        if (agentStatusContainer) {
+            agentStatusContainer.remove();
+            agentStatusContainer = null;
+        }
+    }
+
     async function sendMessage() {
         if (!chatInput || !chatMessages) return;
 
@@ -971,7 +1160,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
         chatHistory.push({ role: 'user', content: message });
 
-        showTypingIndicator();
+        // Show Agent Interface
+        showAgentStatus();
 
         try {
             const systemPromptEl = document.getElementById('systemPrompt');
@@ -979,6 +1169,7 @@ document.addEventListener('DOMContentLoaded', function() {
             const thinkingMode = thinkingModeEl ? thinkingModeEl.checked : false;
             const systemPrompt = systemPromptEl ? systemPromptEl.value : 'Você é uma assistente de transcrição.';
 
+            // Use fetch with streaming support
             const response = await fetch('/api/chat', {
                 method: 'POST',
                 headers: {
@@ -989,24 +1180,51 @@ document.addEventListener('DOMContentLoaded', function() {
                     history: chatHistory.slice(-10),
                     transcript: fullTranscript,
                     systemPrompt: systemPrompt,
-                    thinkingMode: thinkingMode
+                    thinkingMode: thinkingMode,
+                    enableWebSearch: true // Always enable web search capability in frontend
                 })
             });
 
-            const data = await response.json();
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
 
-            removeTypingIndicator();
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
 
-            if (data.error) {
-                addMessageToChat('ai', `Erro: ${data.message || 'Falha ao gerar resposta'}`);
-            } else {
-                addMessageToChat('ai', data.response);
-                chatHistory.push({ role: 'assistant', content: data.response });
-                saveChatHistory();
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                
+                // Process all complete lines
+                buffer = lines.pop(); 
+
+                for (const line of lines) {
+                    if (!line.trim()) continue;
+                    try {
+                        const data = JSON.parse(line);
+                        
+                        if (data.type === 'status') {
+                            updateAgentStatus(data.stage, data.message);
+                        } else if (data.type === 'final') {
+                            // Remove status only after getting final response
+                            removeAgentStatus();
+                            addMessageToChat('ai', data.response);
+                            chatHistory.push({ role: 'assistant', content: data.response });
+                            saveChatHistory();
+                        } else if (data.type === 'error') {
+                            removeAgentStatus();
+                            addMessageToChat('ai', `Erro: ${data.message}`);
+                        }
+                    } catch (e) {
+                        console.error('Error parsing stream:', e);
+                    }
+                }
             }
+            
         } catch (error) {
             console.error('Chat error:', error);
-            removeTypingIndicator();
+            removeAgentStatus();
             addMessageToChat('ai', 'Erro ao conectar com a IA. Verifique sua conexão.');
         }
     }
